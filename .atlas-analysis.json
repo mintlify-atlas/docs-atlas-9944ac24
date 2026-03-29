@@ -1,0 +1,109 @@
+{
+  "projectType": "framework",
+  "projectName": "Basis",
+  "projectDescription": "A production-focused C++ robotics development framework built on a pub-sub architecture that enables deterministic replay testing through code-generated Units with declarative input/output handlers.",
+  "theme": "aspen",
+  "primaryColor": "#4f4f4f",
+  "lightColor": "#0b0b0b",
+  "darkColor": "#c1c1c1",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "getting-started/environment",
+              "getting-started/quickstart"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/units",
+              "concepts/pub-sub",
+              "concepts/synchronizers",
+              "concepts/transport"
+            ]
+          },
+          {
+            "group": "Building with Basis",
+            "pages": [
+              "guides/unit-yaml",
+              "guides/code-generation",
+              "guides/launch-files",
+              "guides/serialization"
+            ]
+          },
+          {
+            "group": "Testing & Replay",
+            "pages": [
+              "testing/overview",
+              "testing/recording",
+              "testing/deterministic-replay"
+            ]
+          },
+          {
+            "group": "Infrastructure",
+            "pages": [
+              "infrastructure/docker-setup",
+              "infrastructure/coordinator",
+              "infrastructure/configuration"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "C++ API",
+            "pages": [
+              "api/unit",
+              "api/transport",
+              "api/synchronizers",
+              "api/recorder-replayer"
+            ]
+          },
+          {
+            "group": "Unit YAML Schema",
+            "pages": [
+              "api/unit-yaml-schema",
+              "api/launch-yaml-schema"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Declarative Unit YAML with code generation for pub-sub handlers",
+    "Deterministic replay testing via MCAP recording and replay",
+    "Plugin-based serialization (protobuf, ROS1 msgs, custom)",
+    "Plugin-based transport layers (inproc shared pointer, TCP)",
+    "Synchronizers for aligning multi-topic message streams (exact, approximate, all, rate-based)",
+    "Template-driven Jinja2 launch files for process orchestration",
+    "Single-threaded and multi-threaded Unit execution models",
+    "Coordinator-based process discovery and topic routing"
+  ],
+  "publicApiSurface": [
+    "basis::Unit — base class for all robotics components",
+    "basis::SingleThreadedUnit — single-threaded unit with queued callbacks",
+    "basis::Unit::Advertise<T_MSG>() — create a typed publisher",
+    "basis::Unit::Subscribe<T_MSG>() — create a typed subscriber",
+    "basis::Unit::WaitForCoordinatorConnection() — connect to coordinator",
+    "basis::Unit::CreateTransportManager() — initialize transport",
+    "basis::Unit::Initialize() — override to set up publishers/subscribers",
+    "basis::Unit::Update() — drive the event loop",
+    "basis::Recorder / basis::AsyncRecorder — MCAP-based message recording",
+    "basis::Replayer — MCAP-based deterministic message replay",
+    "basis::synchronizers::FieldSyncApproximatelyEqual — approximate timestamp sync",
+    "basis::core::transport::Publisher<T>::Publish() — publish a message",
+    "basis::core::transport::Subscriber<T> — typed topic subscriber",
+    "basis::core::transport::RateSubscriber — time-rate-based callback trigger",
+    "basis::launch::LaunchYamlDefinition() — launch processes from YAML",
+    "Unit YAML schema — handlers, inputs, outputs, sync, args declarations"
+  ]
+}

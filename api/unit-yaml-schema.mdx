@@ -1,0 +1,361 @@
+---
+title: 'Unit YAML schema'
+description: 'Complete reference for the unit .yaml file format used to define handlers, inputs, outputs, and arguments for a Basis unit.'
+---
+
+A unit YAML file describes the behavior of a single Basis unit: its argument interface, threading model, and the set of handlers that subscribe to inputs and publish outputs. The file name convention is `<unit_name>.unit.yaml`.
+
+## Top-level fields
+
+<ParamField body="args" type="object">
+  A map of argument names to their definitions. Arguments are passed to the unit at launch time via `key=value` pairs and are code-generated into typed C++ fields on the unit class.
+
+  <Expandable title="argument definition fields">
+    <ParamField body="type" type="string" required>
+      The C++ type for this argument. Common values: `bool`, `string`, `float`, `double`, `int`, `int32_t`. Avoid `std::` prefixes. `vector` is not yet supported.
+    </ParamField>
+
+    <ParamField body="help" type="string">
+      Human-readable description shown in `--help` output and on argument parse errors.
+    </ParamField>
+
+    <ParamField body="optional" type="boolean">
+      When `true`, the argument may be omitted. The generated C++ field is wrapped in `std::optional`. Mutually exclusive with `default`.
+    </ParamField>
+
+    <ParamField body="default" type="any">
+      The value to use when the argument is not provided. Mutually exclusive with `optional`.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="cpp_includes" type="string[]">
+  A list of additional C++ `#include` paths to inject into the generated unit header. Useful when your handler types reference custom message types not automatically included by the serializer.
+
+  ```yaml
+  cpp_includes:
+    - my_project/custom_types.h
+    - third_party/some_lib.h
+  ```
+</ParamField>
+
+<ParamField body="threading_model" type="string">
+  Controls how handlers are allowed to execute relative to each other.
+
+  | Value | Behavior |
+  |-------|----------|
+  | `single` | All handlers run mutually exclusive from each other (default). |
+</ParamField>
+
+<ParamField body="handlers" type="object" required>
+  A map of handler names to handler definitions. Each handler is a function invoked when its synchronization condition and inputs are satisfied. See [Handler definition](#handler-definition) below.
+</ParamField>
+
+---
+
+## Handler definition
+
+Each key under `handlers` is a user-chosen handler name (e.g. `StereoMatch`, `OnLidarSync`). The value is an object with the following fields.
+
+<ParamField body="sync" type="object">
+  Controls when the handler fires. Omitting `sync` means the handler never fires automatically.
+
+  <Expandable title="sync fields">
+    <ParamField body="type" type="string | object">
+      The synchronization strategy across inputs.
+
+      | Value | Behavior |
+      |-------|----------|
+      | `all` | Fires when all inputs have received at least one message. |
+      | `equal` | Fires when all inputs have a message with the same value in their `sync_field`. |
+      | `{ approximate: <number> }` | Fires when input `sync_field` values are within the given tolerance of each other. |
+
+      ```yaml
+      # Exact timestamp match
+      sync:
+        type: equal
+
+      # Approximate match within 5ms
+      sync:
+        type:
+          approximate: 5ms
+      ```
+    </ParamField>
+
+    <ParamField body="rate" type="number">
+      Fires the handler at a fixed rate (in Hz), regardless of input availability. Inputs become optional triggers that are passed through when present.
+
+      ```yaml
+      sync:
+        rate: 10hz
+      ```
+    </ParamField>
+
+    <ParamField body="buffer_size" type="number">
+      Maximum number of messages to buffer per input channel while waiting for synchronization. Older messages are dropped when the buffer is full.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<Note>
+  The `sync` value `external` is also valid. Use it when the handler is triggered externally (i.e., the unit pushes data out on its own, not in response to incoming messages).
+</Note>
+
+<ParamField body="inputs" type="object">
+  A map of topic paths to input definitions. All non-optional inputs must be satisfied (according to `sync.type`) before the handler fires. See [Input definition](#input-definition) below.
+</ParamField>
+
+<ParamField body="outputs" type="object">
+  A map of topic paths to output definitions. These are the topics the handler is expected to publish to. See [Output definition](#output-definition) below.
+</ParamField>
+
+---
+
+## Input definition
+
+Each key under `inputs` is a topic path (e.g. `/camera_left`). The value is an object combining the common transport fields below with input-specific fields.
+
+<ParamField body="type" type="string" required>
+  The message type in `serializer:MessageType` format.
+
+  ```
+  rosmsg:sensor_msgs::Image
+  protobuf:StampedVectorData
+  ```
+
+  The serializer prefix tells Basis which deserialization path to use. Common prefixes are `rosmsg` and `protobuf`.
+</ParamField>
+
+<ParamField body="inproc_type" type="string">
+  An alternate type to use when the message is delivered over the in-process (`inproc`) transport. Useful when the in-process representation differs from the wire format.
+</ParamField>
+
+<ParamField body="sync_field" type="string">
+  The field or method to call on the message to obtain the synchronization key. Used with `equal` and `approximate` sync types.
+
+  | Pattern | C++ expression produced |
+  |---------|------------------------|
+  | `::field` | `msg->field` |
+  | `::method_field` | `msg->method_field()` |
+  | `complex.access.to_string()` | `[](T* msg){ return msg->complex.access.to_string(); }` |
+
+  ```yaml
+  sync_field: header.stamp()        # ROS message header stamp
+  sync_field: ::time                # raw double field on protobuf message
+  sync_field: header.stamp.toSecs() # converted to seconds
+  ```
+</ParamField>
+
+<ParamField body="accumulate" type="integer">
+  Accumulate this many messages before passing them to the handler as a batch. Set to a large integer or use `true` for infinite accumulation. Useful for event-style inputs that arrive at a higher rate than the sync period.
+</ParamField>
+
+<ParamField body="cached" type="boolean">
+  When `true`, the last received message is retained between handler invocations and re-used when no new message has arrived.
+</ParamField>
+
+<ParamField body="optional" type="boolean">
+  When `true`, the handler may fire even if no message has arrived on this topic. The argument in the generated handler function will be a nullable/optional pointer.
+</ParamField>
+
+<ParamField body="allow_transports" type="string[]">
+  Whitelist of transport names this input is permitted to receive from. Mutually exclusive with `deny_transports`.
+
+  ```yaml
+  allow_transports:
+    - inproc
+  ```
+</ParamField>
+
+<ParamField body="deny_transports" type="string[]">
+  Blacklist of transport names this input must not receive from. Mutually exclusive with `allow_transports`.
+
+  ```yaml
+  deny_transports:
+    - inproc
+  ```
+</ParamField>
+
+<ParamField body="qos" type="object">
+  Quality-of-service settings for this input.
+
+  <Expandable title="qos fields">
+    <ParamField body="qos.depth" type="integer">
+      The receive queue depth. Messages beyond this depth are dropped.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+---
+
+## Output definition
+
+Each key under `outputs` is a topic path (e.g. `/camera_stereo`). Output definitions share the transport and QoS fields with inputs, plus one additional field.
+
+<ParamField body="type" type="string" required>
+  The message type in `serializer:MessageType` format. Same format as input `type`.
+</ParamField>
+
+<ParamField body="inproc_type" type="string">
+  Alternate type for in-process delivery.
+</ParamField>
+
+<ParamField body="optional" type="boolean">
+  When `true`, the handler is not required to publish on this topic every invocation. By default all declared outputs are expected on every call; omitting a non-optional output raises a diagnostic error.
+</ParamField>
+
+<ParamField body="allow_transports" type="string[]">
+  Whitelist of transports this output may use. Mutually exclusive with `deny_transports`.
+</ParamField>
+
+<ParamField body="deny_transports" type="string[]">
+  Blacklist of transports this output must not use. Mutually exclusive with `allow_transports`.
+</ParamField>
+
+<ParamField body="qos" type="object">
+  <Expandable title="qos fields">
+    <ParamField body="qos.depth" type="integer">
+      The send queue depth.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+---
+
+## Complete example
+
+The example below covers all handler patterns from the Basis example unit.
+
+```yaml
+# All handlers in this unit are mutually exclusive
+threading_model: single
+
+handlers:
+  # Equal-timestamp sync: fires when both cameras have a frame with the same header.stamp()
+  StereoMatch:
+    sync:
+      type: equal
+      buffer_size: 2
+    inputs:
+      /camera_left:
+        type: rosmsg:sensor_msgs::Image
+        sync_field: header.stamp()
+      /camera_right:
+        type: rosmsg:sensor_msgs::Image
+        sync_field: header.stamp()
+    outputs:
+      /camera_stereo:
+        type: rosmsg:example_msgs::StereoImage
+
+  # Approximate sync: fires when lidar and vector timestamps are within 5ms;
+  # accumulates up to 10 optional event messages while waiting
+  OnLidarSync:
+    sync:
+      type:
+        approximate: 5ms
+      buffer_size: 5
+    inputs:
+      /lidar_data:
+        type: rosmsg:sensor_msgs::PointCloud2
+        sync_field: header.stamp.toSecs()
+      /vector_data:
+        type: protobuf:StampedVectorData
+        sync_field: ::time
+      /event_data:
+        type: protobuf:Event
+        optional: true
+        accumulate: 10
+    outputs:
+      /lidar_sync_event:
+        type: protobuf:LidarSyncEvent
+
+  # Rate-based: fires at 10 Hz; /topic_a is required, /topic_b is optional
+  TenHertzWithTopic:
+    sync:
+      rate: 10hz
+    inputs:
+      /topic_a:
+        type: protobuf:A
+        allow_transports:
+          - inproc
+      /topic_b:
+        type: protobuf:B
+        optional: true
+        deny_transports:
+          - inproc
+    outputs:
+      /topic_c:
+        type: protobuf:C
+        optional: true
+
+  # All-inputs sync: fires once every listed input has been received at least once
+  HandleAll:
+    sync:
+      type: all
+    inputs:
+      /topic_c:
+        type: protobuf:C
+      /topic_d:
+        type: protobuf:D
+
+  # External: unit publishes on its own schedule, not driven by incoming messages
+  External:
+    sync:
+      external
+    outputs:
+      /some_image:
+        type: rosmsg:sensor_msgs::Image
+```
+
+---
+
+## Handler type summary
+
+<AccordionGroup>
+  <Accordion title="equal — exact timestamp sync">
+    All inputs must carry the same `sync_field` value. The handler fires once per matching set. Use `buffer_size` to control how many unmatched messages are held waiting for a partner.
+
+    ```yaml
+    sync:
+      type: equal
+      buffer_size: 2
+    ```
+  </Accordion>
+
+  <Accordion title="approximate — fuzzy timestamp sync">
+    All inputs must carry `sync_field` values within the specified tolerance of each other. The tolerance value is a duration (e.g. `5ms`).
+
+    ```yaml
+    sync:
+      type:
+        approximate: 5ms
+    ```
+  </Accordion>
+
+  <Accordion title="all — fire when all inputs are ready">
+    The handler fires as soon as every non-optional input has at least one queued message. Order of arrival does not matter.
+
+    ```yaml
+    sync:
+      type: all
+    ```
+  </Accordion>
+
+  <Accordion title="rate — timed handler">
+    The handler fires on a wall-clock timer. Any declared inputs are passed through when available but do not gate the timer. Specify the frequency in Hz.
+
+    ```yaml
+    sync:
+      rate: 10hz
+    ```
+  </Accordion>
+
+  <Accordion title="external — unit-driven publishing">
+    The unit publishes to the declared outputs on its own schedule (e.g. from a driver callback). No incoming messages are required.
+
+    ```yaml
+    sync:
+      external
+    ```
+  </Accordion>
+</AccordionGroup>

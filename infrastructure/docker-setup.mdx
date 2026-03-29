@@ -1,0 +1,175 @@
+---
+title: 'Docker setup'
+description: 'Build and run the Basis development environment using Docker.'
+keywords: ['docker', 'build', 'environment', 'ROS', 'clang', 'cmake']
+---
+
+Basis ships two Docker image targets. Both are defined in `docker/Dockerfile` and built from `ubuntu:focal` — Ubuntu 20.04 LTS, the last release with ROS 1 support.
+
+<CardGroup cols={2}>
+  <Card title="basis-env" icon="box">
+    Base development image with Clang 18, CMake, Protobuf, and Python tooling.
+  </Card>
+  <Card title="basis-env-ros" icon="robot">
+    Extends `basis-env` with ROS 1 Noetic packages for ROS-enabled builds.
+  </Card>
+</CardGroup>
+
+## What's included
+
+### basis-env
+
+| Component | Details |
+|-----------|---------|
+| **Clang 18** | Compiler, `clang++`, `clangd`, `clang-format`, `clang-tidy`, `lldb` — set as the default `CC`/`CXX` |
+| **CMake** | Installed from the Kitware APT repository (replaces any pre-existing system CMake) |
+| **Protobuf** | `libprotobuf-dev` and `protobuf-compiler` |
+| **Build tools** | `make`, `ninja-build`, `ccache`, `git`, `libstdc++-11-dev` |
+| **Debugging** | `libdw-dev` (for stack traces), `lldb` |
+| **Foxglove bridge deps** | `libasio-dev`, `libssl-dev`, `libwebsocketpp-dev` |
+| **Python** | `pip` with `jsonschema`, `pyyaml`, `jinja2` (used by code generation) |
+| **User** | A `basis` user with passwordless `sudo` and `video` group membership |
+
+### basis-env-ros
+
+Built on top of `basis-env` and additionally installs:
+
+- `ros-noetic-roscpp-serialization`
+- `ros-noetic-std-msgs`
+- `ros-noetic-sensor-msgs` (for tests)
+- `rapidjson-dev` (for `rosx_introspection`)
+
+## Building the images
+
+Use `docker/build-env.sh` from the repository root:
+
+```bash
+./docker/build-env.sh
+```
+
+This builds `basis-env` unconditionally. It then builds `basis-env-ros` unless the environment variable `BASIS_ENABLE_ROS` is set to `0`:
+
+```bash
+# Build only the base image, skip the ROS image
+BASIS_ENABLE_ROS=0 ./docker/build-env.sh
+```
+
+You can pass additional `docker build` flags after the script arguments:
+
+```bash
+# Pass --no-cache to force a clean rebuild
+./docker/build-env.sh --no-cache
+```
+
+The full commands run internally are:
+
+```bash
+docker build --tag basis-env --target basis-env -f docker/Dockerfile .
+docker build --tag basis-env-ros --target basis-env-ros -f docker/Dockerfile .
+```
+
+## Running the container
+
+Use `docker/run-env.sh`:
+
+```bash
+./docker/run-env.sh
+```
+
+If a container named `basis` is already running, this attaches to it via `docker exec`. Otherwise it starts a new container:
+
+```bash
+docker run \
+  -v $BASIS_ROOT:/basis \
+  -v $BASIS_ROOT/../deterministic_replay:/deterministic_replay \
+  --privileged \
+  --name basis \
+  --rm \
+  -it \
+  basis-env-ros \
+  /bin/bash
+```
+
+Key details:
+
+- The repository root is mounted at `/basis` inside the container.
+- A `deterministic_replay` sibling directory (if present) is mounted at `/deterministic_replay`.
+- The container runs with `--privileged` to support hardware access (e.g., cameras via the `video` group).
+- The container is removed on exit (`--rm`).
+- The working directory inside the container is `/basis`.
+
+You can pass extra Docker arguments via `BASIS_DOCKER_ADDITIONAL_ARGS`:
+
+```bash
+BASIS_DOCKER_ADDITIONAL_ARGS="--gpus all" ./docker/run-env.sh
+```
+
+## Building Basis inside the container
+
+Once inside the container, build with CMake:
+
+<Steps>
+  <Step title="Create a build directory">
+    ```bash
+    mkdir -p /basis/build && cd /basis/build
+    ```
+  </Step>
+  <Step title="Configure with CMake">
+    ```bash
+    cmake /basis
+    ```
+
+    Or with options — see the table below.
+  </Step>
+  <Step title="Build">
+    ```bash
+    cmake --build . --parallel
+    ```
+  </Step>
+  <Step title="Install">
+    ```bash
+    cmake --install .
+    ```
+
+    Installs to `/opt/basis/` by default.
+  </Step>
+</Steps>
+
+### CMake options
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `BASIS_ENABLE_ROS` | `OFF` | Enable ROS 1 Noetic support. Adds the `BASIS_ENABLE_ROS=1` compile definition and sets `BASIS_ROS_ROOT` to `/opt/ros/noetic`. |
+| `BASIS_ENABLE_TESTING` | `ON` when top-level | Build unit and integration tests. Enables CTest. |
+| `BASIS_INSTALL_DIR` | `/opt/basis` | Installation prefix for binaries, libraries, and plugins. |
+
+```cmake
+cmake /basis \
+  -DBASIS_ENABLE_ROS=ON \
+  -DBASIS_ENABLE_TESTING=OFF
+```
+
+<Tip>
+  Use Ninja for faster incremental builds inside the container:
+
+  ```bash
+  cmake /basis -GNinja
+  cmake --build . --parallel
+  ```
+</Tip>
+
+## Environment setup
+
+The container's `.bashrc` sources `/basis/bash/source_env.sh` automatically. This script configures the runtime environment for installed Basis binaries:
+
+```bash
+export BASIS_ROOT=/opt/basis/
+export PATH=${PATH}:${BASIS_ROOT}/bin
+export LD_LIBRARY_PATH=${LD_LIBRARY_PATH}:${BASIS_ROOT}/lib:${BASIS_ROOT}/plugins/serialization:${BASIS_ROOT}/plugins/transport:${BASIS_ROOT}/unit
+```
+
+To load this in a shell outside the container, source it manually:
+
+```bash
+source /opt/basis/bash/source_env.sh
+```

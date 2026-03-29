@@ -1,0 +1,440 @@
+---
+title: 'Transport API'
+description: 'Typed publishers, subscribers, rate-based triggers, and the transport manager that wires them together.'
+keywords: ['Publisher', 'Subscriber', 'RateSubscriber', 'TransportManager', 'CoordinatorConnector']
+---
+
+The transport layer handles message serialization, inproc delivery, and network routing. You interact with it primarily through `Publisher` and `Subscriber` handles returned by `Unit::Advertise()` / `Unit::Subscribe()`, or directly through `TransportManager` when building lower-level components.
+
+<Note>
+  All types live in the `basis::core::transport` namespace unless noted otherwise.
+  Header paths are relative to `cpp/core/transport/include/`.
+</Note>
+
+---
+
+## `Publisher<T_MSG, T_CONVERTABLE_INPROC>`
+
+`basis/core/transport/publisher.h`
+
+A typed handle for publishing messages on a topic. Owns serialization callbacks and delegates to one or more underlying `TransportPublisher` instances (e.g. TCP) plus an optional inproc channel.
+
+<Warning>
+  Publishers are `[[nodiscard]]` — always store the returned `shared_ptr`. Dropping it destroys the publisher and tears down the topic.
+</Warning>
+
+### Template parameters
+
+<ParamField path="T_MSG" type="typename" required>
+  The primary message type. Must be serializable via `T_Serializer`.
+</ParamField>
+<ParamField path="T_CONVERTABLE_INPROC" type="typename" default="NoAdditionalInproc">
+  An optional secondary inproc-only type. When set, callers may also publish `std::shared_ptr<const T_CONVERTABLE_INPROC>` directly; the publisher converts it to `T_MSG` before network delivery.
+</ParamField>
+
+### `Publish` (primary message)
+
+```cpp
+virtual void Publish(std::shared_ptr<const T_MSG> msg)
+```
+
+Publishes `msg` to all subscribers. The message is:
+1. Delivered directly (zero-copy) to inproc subscribers.
+2. Serialized and sent over all registered network transports if any transport subscribers exist.
+3. Written to the recorder if one is attached and the topic matches its filter.
+
+<ParamField path="msg" type="std::shared_ptr<const T_MSG>" required>
+  The message to publish. Ownership is shared; inproc subscribers receive the same pointer.
+</ParamField>
+
+### `Publish` (convertable inproc type)
+
+```cpp
+virtual void Publish(std::shared_ptr<const T_CONVERTABLE_INPROC> msg)
+```
+
+Only available when `T_CONVERTABLE_INPROC != NoAdditionalInproc`. Sends `msg` over the additional inproc channel immediately, then calls `ConvertToMessage<T_MSG>(msg)` and routes the result through the primary path if any transport or primary inproc subscribers are present.
+
+### `PublishRaw` (base class)
+
+```cpp
+void PublishRaw(std::shared_ptr<MessagePacket> packet, basis::core::MonotonicTime now)
+```
+
+Protected helper on `PublisherBase`. Sends a pre-serialized `MessagePacket` to all transport publishers and, when a recorder is attached, writes the packet payload to disk.
+
+### `SetMaxQueueSize`
+
+```cpp
+void SetMaxQueueSize(size_t max_queue_size)
+```
+
+Sets the maximum outgoing queue depth on every underlying transport publisher.
+
+<ParamField path="max_queue_size" type="size_t" required>
+  Maximum number of serialized packets that may be queued per transport before back-pressure is applied.
+</ParamField>
+
+### `GetTransportSubscriberCount`
+
+```cpp
+size_t GetTransportSubscriberCount()
+```
+
+Returns the total number of active network subscribers across all transports. Does not count inproc subscribers.
+
+---
+
+## `PublisherRaw`
+
+`basis/core/transport/publisher.h`
+
+A non-templated publisher that accepts pre-serialized `MessagePacket` objects. Useful when the serialized form is produced externally (e.g. during replay).
+
+```cpp
+class PublisherRaw : public PublisherBase {
+public:
+  PublisherRaw(std::string_view topic,
+               serialization::MessageTypeInfo type_info,
+               std::vector<std::shared_ptr<TransportPublisher>> transport_publishers,
+               RecorderInterface* recorder);
+
+  using PublisherBase::PublishRaw;
+};
+```
+
+---
+
+## `SubscriberCallback<T_MSG>`
+
+`basis/core/transport/subscriber.h`
+
+Type alias for the callback signature used by all typed subscribers.
+
+```cpp
+template <typename T_MSG>
+using SubscriberCallback = std::function<void(std::shared_ptr<const T_MSG>)>;
+```
+
+---
+
+## `Subscriber<T_MSG, T_ADDITIONAL_INPROC>`
+
+`basis/core/transport/subscriber.h`
+
+A typed subscriber handle. Created by `TransportManager::Subscribe()` or `Unit::Subscribe()`. Holds inproc channel subscriptions and a list of underlying `TransportSubscriber` objects for network transports.
+
+### Template parameters
+
+<ParamField path="T_MSG" type="typename" required>
+  Primary message type. Callbacks receive `std::shared_ptr<const T_MSG>`.
+</ParamField>
+<ParamField path="T_ADDITIONAL_INPROC" type="typename" default="NoAdditionalInproc">
+  Optional secondary inproc type. When set, a second callback fires with `std::shared_ptr<const T_ADDITIONAL_INPROC>` for messages delivered over the additional inproc channel.
+</ParamField>
+
+### Public members
+
+<ResponseField name="MessageType" type="type alias">
+  `using MessageType = T_MSG`. Convenience alias for the primary message type.
+</ResponseField>
+
+### Inherited from `SubscriberBase`
+
+```cpp
+void HandlePublisherInfo(const std::vector<PublisherInfo>& info)
+```
+
+Called by `TransportManager` when the coordinator reports new publishers. Routes each publisher to the appropriate transport.
+
+```cpp
+size_t GetPublisherCount()
+```
+
+Returns the number of publishers currently connected across all transports.
+
+---
+
+## `RateSubscriber`
+
+`basis/core/transport/subscriber.h`
+
+A timer-based trigger that fires a callback at a fixed rate, independent of any topic. Commonly used to implement periodic handlers in generated unit code.
+
+### Constructor
+
+```cpp
+RateSubscriber(const Duration& tick_length,
+               std::function<void(MonotonicTime)> callback)
+```
+
+Creates the subscriber and immediately starts the background thread.
+
+<ParamField path="tick_length" type="const Duration&" required>
+  Period between invocations. The timer fires approximately every `tick_length` nanoseconds of monotonic time.
+</ParamField>
+<ParamField path="callback" type="std::function<void(MonotonicTime)>" required>
+  Called on each tick with the current `MonotonicTime`. Runs on the rate subscriber's internal thread.
+</ParamField>
+
+<Warning>
+  The callback runs on a private background thread. If it accesses shared state, synchronize externally or use `SingleThreadedUnit`'s queue.
+</Warning>
+
+### `Start` / `Stop`
+
+```cpp
+void Start()
+void Stop()
+```
+
+`Start()` is called automatically by the constructor. `Stop()` joins the internal thread and is called by the destructor.
+
+```cpp
+// 10 Hz timer
+basis::core::transport::RateSubscriber rate{
+    basis::core::Duration::FromSeconds(0.1),
+    [](basis::core::MonotonicTime now) {
+        // runs every ~100ms
+    }
+};
+```
+
+---
+
+## `TransportManager`
+
+`basis/core/transport/transport_manager.h`
+
+Central coordinator for publishers and subscribers within a single process. Creates typed publish/subscribe handles, routes inproc messages, and aggregates publisher metadata for the coordinator.
+
+### Constructor
+
+```cpp
+TransportManager(std::unique_ptr<InprocTransport> inproc = nullptr)
+```
+
+<ParamField path="inproc" type="std::unique_ptr<InprocTransport>" default="nullptr">
+  Optional inproc transport. When provided, messages published on a topic are delivered zero-copy to subscribers in the same process.
+</ParamField>
+
+### `Advertise`
+
+```cpp
+template <typename T_MSG,
+          typename T_Serializer = SerializationHandler<T_MSG>::type,
+          typename T_CONVERTABLE_INPROC = NoAdditionalInproc>
+[[nodiscard]] std::shared_ptr<Publisher<T_MSG, T_CONVERTABLE_INPROC>>
+Advertise(
+    std::string_view topic,
+    const serialization::MessageTypeInfo& message_type =
+        T_Serializer::template DeduceMessageTypeInfo<T_MSG>())
+```
+
+Creates a typed `Publisher`. Registers the message schema, sets up inproc and network transport publishers, and optionally attaches the recorder.
+
+<ParamField path="T_MSG" type="typename" required>
+  Message type to publish.
+</ParamField>
+<ParamField path="T_Serializer" type="typename" default="SerializationHandler<T_MSG>::type">
+  Serializer for `T_MSG`.
+</ParamField>
+<ParamField path="T_CONVERTABLE_INPROC" type="typename" default="NoAdditionalInproc">
+  Secondary inproc type, if any.
+</ParamField>
+<ParamField path="topic" type="std::string_view" required>
+  Topic name.
+</ParamField>
+<ParamField path="message_type" type="const serialization::MessageTypeInfo&">
+  Type metadata. Deduced when omitted.
+</ParamField>
+
+### `AdvertiseRaw`
+
+```cpp
+std::shared_ptr<PublisherRaw>
+AdvertiseRaw(std::string_view topic,
+             const serialization::MessageTypeInfo& message_type,
+             const serialization::MessageSchema& schema)
+```
+
+Creates a raw (non-typed) publisher. Used by the replayer to retransmit recorded messages without deserializing them.
+
+### `Subscribe`
+
+```cpp
+template <typename T_MSG,
+          typename T_Serializer = SerializationHandler<T_MSG>::type,
+          typename T_ADDITIONAL_INPROC = NoAdditionalInproc>
+[[nodiscard]] std::shared_ptr<Subscriber<T_MSG, T_ADDITIONAL_INPROC>>
+Subscribe(
+    std::string_view topic,
+    SubscriberCallback<T_MSG> callback,
+    basis::core::threading::ThreadPool* work_thread_pool,
+    std::shared_ptr<basis::core::containers::SubscriberQueue> output_queue = nullptr,
+    serialization::MessageTypeInfo message_type =
+        T_Serializer::template DeduceMessageTypeInfo<T_MSG>(),
+    SubscriberCallback<T_ADDITIONAL_INPROC> additional_callback = {})
+```
+
+Creates a typed subscriber with a `std::function` callback. Internally calls `SubscribeCallable`.
+
+<ParamField path="topic" type="std::string_view" required>
+  Topic to subscribe to.
+</ParamField>
+<ParamField path="callback" type="SubscriberCallback<T_MSG>" required>
+  Invoked with each received `std::shared_ptr<const T_MSG>`.
+</ParamField>
+<ParamField path="work_thread_pool" type="basis::core::threading::ThreadPool*" required>
+  Thread pool for deserializing and dispatching callbacks from network transports.
+</ParamField>
+<ParamField path="output_queue" type="std::shared_ptr<basis::core::containers::SubscriberQueue>" default="nullptr">
+  When set, callbacks are posted to this queue instead of being called directly. Enables serialized delivery in `SingleThreadedUnit`.
+</ParamField>
+<ParamField path="message_type" type="serialization::MessageTypeInfo">
+  Type metadata. Deduced when omitted.
+</ParamField>
+<ParamField path="additional_callback" type="SubscriberCallback<T_ADDITIONAL_INPROC>" default="{}">
+  Callback for the secondary inproc type, if any.
+</ParamField>
+
+### `SubscribeCallable`
+
+```cpp
+template <typename T_MSG,
+          typename T_Serializer = SerializationHandler<T_MSG>::type,
+          typename T_ADDITIONAL_INPROC = NoAdditionalInproc>
+[[nodiscard]] std::shared_ptr<Subscriber<T_MSG, T_ADDITIONAL_INPROC>>
+SubscribeCallable(
+    std::string_view topic,
+    auto callback,
+    basis::core::threading::ThreadPool* work_thread_pool,
+    std::shared_ptr<basis::core::containers::SubscriberQueue> output_queue = nullptr,
+    serialization::MessageTypeInfo message_type =
+        T_Serializer::template DeduceMessageTypeInfo<T_MSG>(),
+    SubscriberCallback<T_ADDITIONAL_INPROC> additional_callback = {})
+```
+
+Like `Subscribe` but accepts any callable (lambda, function pointer, etc.), which avoids the overhead of `std::function` construction. `T_MSG` must be specified explicitly.
+
+### `SubscribeRaw`
+
+```cpp
+[[nodiscard]] std::shared_ptr<SubscriberBase>
+SubscribeRaw(
+    std::string_view topic,
+    TypeErasedSubscriberCallback callback,
+    basis::core::threading::ThreadPool* work_thread_pool,
+    std::shared_ptr<basis::core::containers::SubscriberQueue> output_queue,
+    serialization::MessageTypeInfo message_type)
+```
+
+<Warning>
+  Does not subscribe to inproc messages — inproc messages are not serialized, so they are invisible to raw subscribers.
+</Warning>
+
+### `RegisterTransport`
+
+```cpp
+void RegisterTransport(std::string_view transport_name,
+                       std::unique_ptr<Transport> transport)
+```
+
+Registers a named network transport (e.g. TCP). All subsequent `Advertise` and `Subscribe` calls will include this transport.
+
+### `Update`
+
+```cpp
+void Update()
+```
+
+Pumps all registered transports and rebuilds the publisher summary used by `GetLastPublisherInfo()`. Called by `StandardUpdate()` on every unit tick.
+
+### `SetRecorder`
+
+```cpp
+void SetRecorder(basis::RecorderInterface* recorder)
+```
+
+Attaches a recorder. Must be called before any `Advertise` calls and only once.
+
+<ParamField path="recorder" type="basis::RecorderInterface*" required>
+  Recorder that will receive serialized message payloads.
+</ParamField>
+
+### `HandleNetworkInfo`
+
+```cpp
+void HandleNetworkInfo(const proto::NetworkInfo& network_info)
+```
+
+Called by the coordinator connector when new network topology arrives. Routes publisher info to the matching subscribers so they can connect over the appropriate transport.
+
+---
+
+## `CoordinatorConnector`
+
+`basis/core/coordinator/include/basis/core/coordinator_connector.h`
+
+Maintains a TCP connection to the Basis coordinator process and handles topology updates (publisher discovery) and schema registration.
+
+### Factory: `Create`
+
+```cpp
+static std::unique_ptr<CoordinatorConnector>
+Create(uint16_t port = BASIS_PUBLISH_INFO_PORT)
+```
+
+Attempts a non-blocking TCP connection to `127.0.0.1` on `port`. Returns `nullptr` if the coordinator is not yet available.
+
+<ParamField path="port" type="uint16_t" default="BASIS_PUBLISH_INFO_PORT">
+  Port the coordinator is listening on. Uses the compile-time default when omitted.
+</ParamField>
+
+```cpp
+// Retry until connected (use Unit::WaitForCoordinatorConnection() for units)
+std::unique_ptr<basis::core::transport::CoordinatorConnector> cc;
+while (!cc) {
+    cc = basis::core::transport::CoordinatorConnector::Create();
+}
+```
+
+### `Update`
+
+```cpp
+void Update()
+```
+
+Reads any pending messages from the coordinator socket and updates internal state (`last_network_info`, `network_schemas`, `errors_from_coordinator`). Call this on every tick.
+
+### `SendTransportManagerInfo`
+
+```cpp
+void SendTransportManagerInfo(const proto::TransportManagerInfo& info)
+```
+
+Sends the local process's current publisher list to the coordinator so other processes can discover it.
+
+### `SendSchemas`
+
+```cpp
+void SendSchemas(const std::vector<basis::core::serialization::MessageSchema>& schemas)
+```
+
+Registers message schemas with the coordinator for introspection and tooling.
+
+### `GetLastNetworkInfo`
+
+```cpp
+proto::NetworkInfo* GetLastNetworkInfo()
+```
+
+Returns the most recent network topology received from the coordinator, or `nullptr` if none has arrived yet.
+
+### Free function: `WaitForCoordinator`
+
+```cpp
+std::unique_ptr<basis::core::transport::CoordinatorConnector> WaitForCoordinator()
+```
+
+Blocks, retrying every second, until `CoordinatorConnector::Create()` succeeds. Equivalent to the loop inside `Unit::WaitForCoordinatorConnection()`.

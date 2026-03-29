@@ -1,0 +1,213 @@
+---
+title: "Environment setup"
+description: "Set up a complete Basis development environment using Docker or build from source."
+---
+
+Basis provides a Docker image that includes all required build dependencies, including CMake, Clang, protobuf, and optional ROS 1 (Noetic) packages. You can also build the framework from source if you prefer to manage your own environment.
+
+## Prerequisites
+
+Before you begin, ensure you have the following installed on your host machine:
+
+- **Docker** 20.10 or later — for the recommended Docker-based workflow
+- **Git** — to clone the repository
+- **Python 3** with `pip` — required only for building from source outside Docker
+
+<Note>
+Basis currently targets **Ubuntu Focal (20.04)** as its primary build platform. This is the last Ubuntu release with ROS 1 (Noetic) support. The Docker image is built on `ubuntu:focal`.
+</Note>
+
+## Option 1: Docker (recommended)
+
+The repository ships with two Docker image targets:
+
+| Image | Description |
+|---|---|
+| `basis-env` | Core build environment with CMake, Clang 18, protobuf, and Python tooling |
+| `basis-env-ros` | Extends `basis-env` with ROS Noetic (`roscpp_serialization`, `std_msgs`, `sensor_msgs`) |
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/basis-robotics/basis.git
+    cd basis
+    ```
+  </Step>
+
+  <Step title="Build the Docker images">
+    Run the provided build script from the repository root. By default it builds both `basis-env` and `basis-env-ros`.
+
+    ```bash
+    bash docker/build-env.sh
+    ```
+
+    To build only the base image without ROS, set the `BASIS_ENABLE_ROS` environment variable to `0`:
+
+    ```bash
+    BASIS_ENABLE_ROS=0 bash docker/build-env.sh
+    ```
+
+    <Tip>
+      The Dockerfile uses BuildKit layer caching for `apt` packages. Rebuilds after the initial pull are significantly faster.
+    </Tip>
+  </Step>
+
+  <Step title="Start a development shell">
+    Use the run script to launch an interactive container. It mounts the repository root at `/basis` inside the container.
+
+    ```bash
+    bash docker/run-env.sh
+    ```
+
+    If a container named `basis` is already running, the script attaches to it instead of starting a new one. You can pass additional arguments directly through to `bash`:
+
+    ```bash
+    bash docker/run-env.sh -c "cmake --build /basis/build"
+    ```
+
+    <Note>
+      The run script passes `--privileged` to Docker and mounts the repository at `/basis`. The working directory inside the container is `/basis`.
+    </Note>
+  </Step>
+
+  <Step title="Build Basis inside the container">
+    Inside the container, configure and build with CMake:
+
+    ```bash
+    cmake -S /basis -B /basis/build -DCMAKE_BUILD_TYPE=Release
+    cmake --build /basis/build --parallel
+    sudo cmake --install /basis/build
+    ```
+
+    This installs Basis to `/opt/basis` by default (controlled by the `BASIS_INSTALL_DIR` CMake variable).
+
+    To enable ROS support, pass `-DBASIS_ENABLE_ROS=ON`:
+
+    ```bash
+    cmake -S /basis -B /basis/build \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DBASIS_ENABLE_ROS=ON
+    cmake --build /basis/build --parallel
+    sudo cmake --install /basis/build
+    ```
+  </Step>
+</Steps>
+
+## Option 2: Build from source
+
+If you need to build outside of Docker, you must install all dependencies manually.
+
+### Required dependencies
+
+```bash
+# CMake (3.25.1 or later required)
+wget -O - https://apt.kitware.com/keys/kitware-archive-latest.asc 2>/dev/null \
+  | gpg --dearmor - \
+  | sudo tee /etc/apt/trusted.gpg.d/kitware.gpg >/dev/null
+sudo apt-add-repository "deb https://apt.kitware.com/ubuntu/ $(lsb_release -cs) main"
+sudo apt install cmake
+
+# Compiler and build tools
+sudo apt install --no-install-recommends \
+  clang \
+  make \
+  libstdc++-11-dev \
+  libprotobuf-dev \
+  protobuf-compiler \
+  uuid-dev \
+  git \
+  ninja-build
+
+# Python tooling (required for code generation)
+pip install jsonschema pyyaml jinja2
+```
+
+### Optional: ROS 1 support
+
+To enable the `rosmsg` serialization plugin and use ROS 1 message types:
+
+```bash
+sudo sh -c 'echo "deb http://packages.ros.org/ros/ubuntu $(lsb_release -sc) main" \
+  > /etc/apt/sources.list.d/ros-latest.list'
+curl -s https://raw.githubusercontent.com/ros/rosdistro/master/ros.asc | sudo apt-key add -
+sudo apt update
+sudo apt install --no-install-recommends \
+  ros-noetic-roscpp-serialization \
+  ros-noetic-std-msgs \
+  ros-noetic-sensor-msgs
+```
+
+### Configure and build
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/basis-robotics/basis.git
+    cd basis
+    ```
+  </Step>
+
+  <Step title="Configure with CMake">
+    ```bash
+    cmake -S . -B build \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DBASIS_ENABLE_ROS=OFF
+    ```
+
+    Key CMake options:
+
+    | Option | Default | Description |
+    |---|---|---|
+    | `BASIS_INSTALL_DIR` | `/opt/basis` | Installation prefix |
+    | `BASIS_ENABLE_ROS` | `OFF` | Enable ROS 1 (Noetic) integration |
+    | `BASIS_ENABLE_TESTING` | ON when top-level | Build unit tests |
+  </Step>
+
+  <Step title="Build and install">
+    ```bash
+    cmake --build build --parallel
+    sudo cmake --install build
+    ```
+  </Step>
+</Steps>
+
+## Sourcing the environment
+
+After installation, source the environment script to add Basis binaries and libraries to your shell's search paths:
+
+```bash
+source /opt/basis/bash/source_env.sh
+```
+
+This sets the following environment variables:
+
+```bash
+export BASIS_ROOT=/opt/basis/
+export PATH=${PATH}:${BASIS_ROOT}/bin
+export LD_LIBRARY_PATH=${LD_LIBRARY_PATH}:${BASIS_ROOT}/lib:${BASIS_ROOT}/plugins/serialization:${BASIS_ROOT}/plugins/transport:${BASIS_ROOT}/unit
+```
+
+<Tip>
+  The Docker image adds this line to `/home/basis/.bashrc` automatically. When working outside Docker, add it to your own shell profile.
+</Tip>
+
+## Verifying the installation
+
+After sourcing the environment, confirm that the coordinator binary is available:
+
+```bash
+coordinator --help
+```
+
+If the command is not found, verify that `BASIS_ROOT/bin` is in your `PATH` and that `cmake --install` completed successfully.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/getting-started/quickstart">
+    Write your first Unit, run code generation, and connect to the coordinator
+  </Card>
+  <Card title="Unit YAML schema" icon="file-code" href="/guides/unit-yaml">
+    Full reference for the `.unit.yaml` handler declaration format
+  </Card>
+</CardGroup>

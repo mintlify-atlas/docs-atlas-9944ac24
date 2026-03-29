@@ -1,0 +1,99 @@
+---
+title: "Introduction"
+description: "Basis is a production-focused C++ robotics development framework built on a pub-sub architecture that makes deterministic replay testing possible."
+---
+
+Basis is a robotics development framework by [Basis Robotics](https://basisrobotics.tech/) that fundamentally changes how you write and test robot software. Instead of manually wiring up publishers and subscribers, you declare what your code needs — inputs, conditions, and outputs — and Basis generates all the plumbing for you.
+
+<Note>
+Basis is alpha software. It is actively developed and may not be ready for all production use cases. We'd love your feedback on [Discord](https://discord.gg/8bzvASNPZ8).
+</Note>
+
+## Why Basis?
+
+Traditional robotics frameworks like ROS require you to manually manage message subscriptions, callbacks, threading, and synchronization. This leads to complex, hard-to-test code where the same robot behavior may produce different results depending on timing.
+
+Basis inverts this model. You declare the behavior you want using a `Inputs + Conditions (synchronizer) → Handler → Outputs` model. The framework manages all publishers, subscribers, and message routing automatically.
+
+<CardGroup cols={2}>
+  <Card title="Get Started" icon="rocket" href="/getting-started/environment">
+    Set up your development environment and build your first Unit
+  </Card>
+  <Card title="Core Concepts" icon="book" href="/concepts/units">
+    Understand Units, pub-sub, synchronizers, and transport
+  </Card>
+  <Card title="Unit YAML Schema" icon="file-code" href="/guides/unit-yaml">
+    Declare handlers, inputs, and outputs declaratively
+  </Card>
+  <Card title="Testing & Replay" icon="flask" href="/testing/overview">
+    Record and deterministically replay message streams for testing
+  </Card>
+</CardGroup>
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Code generation" icon="wand-magic-sparkles">
+    Declare your Unit's behavior in YAML. Basis generates the C++ boilerplate — publishers, subscribers, synchronizers, and argument handling.
+  </Card>
+  <Card title="Deterministic replay" icon="rotate-left">
+    Record message streams to MCAP files and replay them deterministically. Get identical results every time, in CI and locally.
+  </Card>
+  <Card title="Plugin-based serialization" icon="puzzle-piece">
+    Use protobuf, ROS1 messages, or bring your own serializer. Basis doesn't lock you in.
+  </Card>
+  <Card title="Plugin-based transport" icon="network-wired">
+    Choose from inproc (shared pointer), TCP, and more. Control exactly how your messages flow.
+  </Card>
+  <Card title="Powerful synchronizers" icon="arrows-to-dot">
+    Align messages across multiple topics by exact timestamp, approximate timestamp, rate, or "all received" — with accumulation and optional inputs.
+  </Card>
+  <Card title="Template-based launch files" icon="play">
+    Compose processes and Units declaratively using Jinja2-templated YAML launch files. Override arguments at runtime.
+  </Card>
+</CardGroup>
+
+## How Basis works
+
+Basis is built around three core primitives:
+
+**Units** — The fundamental building block. A Unit is a C++ class that declares its message inputs and outputs. You implement handler functions; Basis calls them when all required inputs are available.
+
+**Synchronizers** — Determine *when* a handler fires. A handler can trigger when all inputs have arrived, when timestamps match exactly, when timestamps are approximately equal, or at a fixed rate.
+
+**Transport** — The mechanism by which messages move between Units. Basis supports inproc (zero-copy shared pointer), TCP, and is designed to be extended with additional transports.
+
+```
+Inputs arrive on topics
+         ↓
+  Synchronizer checks conditions
+         ↓
+  Handler fires with all inputs
+         ↓
+  Outputs published to topics
+```
+
+## Design goals
+
+Basis has three main goals, in order of priority:
+
+1. **Testability** — Unit and integration tests should always produce the same result. Testing should never require manual process management.
+
+2. **Usability** — You declare the behavior you want. The framework handles the rest. You should never have to fight the framework.
+
+3. **Performance** — Inproc transport enables zero-copy message passing within a process. On-demand serialization means you only pay the cost of serialization when actually sending over the network or writing to disk.
+
+<Steps>
+  <Step title="Set up your environment">
+    Use the provided Docker image to get a complete build environment with all dependencies. See [Environment Setup](/getting-started/environment).
+  </Step>
+  <Step title="Write your first Unit">
+    Create a `.unit.yaml` file declaring your handlers, inputs, and outputs. Run code generation to get a C++ base class. See [Quickstart](/getting-started/quickstart).
+  </Step>
+  <Step title="Launch your robot">
+    Compose Units into processes using launch files. Run everything with a single command. See [Launch Files](/guides/launch-files).
+  </Step>
+  <Step title="Test with replay">
+    Record a real run to an MCAP file, then replay it deterministically in CI. See [Deterministic Replay](/testing/deterministic-replay).
+  </Step>
+</Steps>
